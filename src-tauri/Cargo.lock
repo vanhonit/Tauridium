@@ -4656,7 +4656,7 @@ dependencies = [
 
 [[package]]
 name = "tauridium"
-version = "1.0.14"
+version = "1.0.15"
 dependencies = [
  "apple-native-keyring-store",
  "arboard",
