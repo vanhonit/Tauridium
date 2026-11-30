@@ -283,6 +283,8 @@ fn render(app: &AppHandle) -> Result<(), String> {
             .url()
             .map_err(|error| error.to_string())?;
         *state.ready.lock().unwrap() = false;
+        // Reassigned below on platforms that give the toast a data directory.
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
         let mut builder = WebviewBuilder::new(LABEL, WebviewUrl::App("index.html".into()))
             .focused(false)
             .disable_drag_drop_handler()

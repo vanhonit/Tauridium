@@ -1,6 +1,9 @@
 //! Confine session creation/deletion without renaming existing safe profiles.
-use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(not(target_os = "macos"), test))]
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 fn safe_component(value: &str) -> bool {
     !value.is_empty()
@@ -44,6 +47,9 @@ pub(crate) fn validate_service_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+// macOS stores service sessions in WKWebsiteDataStore identifiers, so the session
+// directory helpers are only linked on the other platforms.
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn session_path(app_data: &Path, name: &str) -> Result<PathBuf, String> {
     if !safe_component(name) {
         return Err("Session storage name is not a confined path component".into());
@@ -51,6 +57,7 @@ pub(crate) fn session_path(app_data: &Path, name: &str) -> Result<PathBuf, Strin
     Ok(app_data.join("sessions").join(name))
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn real_directory(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -74,6 +81,7 @@ fn real_directory(path: &Path) -> Result<bool, String> {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn create_private_directory(path: &Path) -> Result<(), String> {
     let builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -96,6 +104,7 @@ fn create_private_directory(path: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn prepare(app_data: &Path, name: &str) -> Result<PathBuf, String> {
     let target = session_path(app_data, name)?;
     let root = app_data.join("sessions");
@@ -108,6 +117,7 @@ pub(crate) fn prepare(app_data: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub(crate) fn purge(app_data: &Path, name: &str) -> Result<(), String> {
     let target = session_path(app_data, name)?;
     let root = app_data.join("sessions");
