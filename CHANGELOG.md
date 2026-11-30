@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.15] - 2026-11-30
+
+- Add an "Open in browser" service menu action so passkeys and biometric sign-in can be used in the default browser when the embedded webview cannot reach them.
+- Show platform-accurate passkey guidance on macOS, Windows and Linux, and remove the temporary hardware-key test button.
+- Report passkeys as unavailable inside services on macOS and Linux so sites such as Google offer password sign-in instead of a failing Bluetooth passkey prompt. Windows keeps native passkey support.
+- Remember each service's last visited page (scheme, host and path only) and reopen it on the next start, so services that move to a regional host after sign-in (for example Zoho India) no longer look signed out. Sign-in pages and other sites are never remembered; the configured start page is used after the service's URL changes or its site data is cleared.
+- Make "Open links externally" the default for every service and enforce it for all navigations, not only plain link clicks. Links to other sites opened by page script (Zoho Mail, `location.href`, SPA routers) now open in the default browser instead of replacing the service page; same-site hosts (regional and sign-in subdomains) keep navigating inside the service. Turn the per-service setting off to restore in-app navigation.
+
 ## [1.0.14] - 2026-11-22
 
 - Fix the newly reported nested blob URL stack-overflow denial of service in both application and patched build tooling; add an origin-parsing regression.

@@ -1757,7 +1757,7 @@ def main() -> int:
 
   patch_0429 = read("tools/test_patch_0429.py")
   for marker in (
-    "openLinksExternally: s.trapLinkClicks === true",
+    "openLinksExternally: s.trapLinkClicks !== false",
     "webview.navigate(url)",
     "ShellExecuteW",
     "showServiceSettingsSaved(serviceId: string)",

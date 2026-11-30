@@ -280,6 +280,7 @@ struct AppState {
     desired_active: Mutex<Option<String>>, // last requested service (prevents focus stealing during switches)
     inflight: Mutex<HashSet<String>>,      // webviews being created (prevents duplicate add_child)
     preloading: Mutex<HashSet<String>>, // off-screen webviews that must stay visible until initial load finishes
+    last_pages: Mutex<services::last_pages::LastPages>, // per-service last visited page (private file)
     download_workspaces: Mutex<HashMap<String, Option<String>>>, // active workspace context per service download
 }
 
@@ -2590,6 +2591,16 @@ fn main() {
                     eprintln!("Unable to migrate Tauridium application data to the current application identity: {error}");
                 }
             }
+            // Per-service last visited pages (private file, see services::last_pages).
+            match app.path().app_data_dir() {
+                Ok(dir) => *app.state::<AppState>().last_pages.lock().unwrap() =
+                    services::last_pages::LastPages::load(&dir),
+                Err(error) => startup_diagnostics::log(
+                    "primary",
+                    "last_pages.load_error",
+                    &error.to_string(),
+                ),
+            }
 
             // Cache app settings in memory for the poller, shutdown handling, and related logic.
             *app.state::<AppState>().settings.lock().unwrap() =
@@ -2848,6 +2859,7 @@ fn main() {
             services::commands::create_custom_website_service,
             services::commands::delete_service,
             services::commands::clear_service_cache,
+            services::commands::open_service_in_browser,
             services::commands::clear_sandbox,
             list_recipes,
             get_recipe_storage_info,

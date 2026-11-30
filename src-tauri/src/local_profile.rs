@@ -185,7 +185,7 @@ impl LocalProfile {
             "isIndirectMessageBadgeEnabled": false,
             "isHibernationEnabled": false,
             "isWakeUpEnabled": false,
-            "trapLinkClicks": false,
+            "trapLinkClicks": true,
             "useFavicon": false,
             "isDarkModeEnabled": false,
             "isProgressbarEnabled": true,

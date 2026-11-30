@@ -39,6 +39,14 @@ fn finish_service_update(
 ) -> Result<Value, String> {
     match result {
         Ok(updated) => {
+            // A changed start address must not be overridden by a remembered page.
+            if patch.get("customUrl").is_some() || patch.get("team").is_some() {
+                app.state::<AppState>()
+                    .last_pages
+                    .lock()
+                    .unwrap()
+                    .clear(service_id);
+            }
             audit::best_effort(
                 app,
                 "info",
@@ -255,6 +263,11 @@ pub(crate) async fn delete_service(
     if let Some(wv) = app.get_webview(&format!("svc-{service_id}")) {
         let _ = wv.close();
     }
+    app.state::<AppState>()
+        .last_pages
+        .lock()
+        .unwrap()
+        .clear(&service_id);
     state.created.lock().unwrap().remove(&service_id);
     state.unread.lock().unwrap().remove(&service_id);
     state.flags.lock().unwrap().remove(&service_id);
@@ -282,6 +295,12 @@ pub(crate) fn clear_service_cache(
         vec![service_id.clone()]
     };
     close_service_ids(&app, &state, &service_ids);
+    // Clearing site data signs the service out: reopen its configured start page next time.
+    app.state::<AppState>()
+        .last_pages
+        .lock()
+        .unwrap()
+        .clear(&service_id);
     purge_service_storage(&app, &service_id, sandbox_id.as_deref())
 }
 
@@ -325,4 +344,57 @@ pub(crate) fn clear_sandbox(
     close_service_ids(&app, &state, &service_ids);
     purge_service_storage(&app, "sandbox", Some(sandbox_id))?;
     Ok(())
+}
+
+/// Embedded webviews cannot always reach passkeys / platform authenticators (always on
+/// macOS and Linux, sometimes on Windows). Opening the service's current page in the
+/// default browser gives the user a working passkey sign-in path.
+#[tauri::command]
+pub(crate) fn open_service_in_browser(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    service_id: String,
+) -> Result<(), String> {
+    require_known_service(&state, &service_id)?;
+    let webview = app
+        .get_webview(&format!("svc-{service_id}"))
+        .ok_or("Open the service in Tauridium first, then try again")?;
+    let url = webview.url().map_err(|error| error.to_string())?;
+    crate::open_external(&browser_url_for(&url)?)
+}
+
+fn browser_url_for(url: &Url) -> Result<String, String> {
+    if matches!(url.scheme(), "http" | "https") {
+        Ok(url.as_str().to_string())
+    } else {
+        Err("Only web pages (http/https) can be opened in the browser".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_url_for;
+    use tauri::Url;
+
+    #[test]
+    fn browser_url_accepts_only_web_pages() {
+        let page = Url::parse("https://mail.example.com/inbox?x=1#top").unwrap();
+        assert_eq!(
+            browser_url_for(&page).as_deref(),
+            Ok("https://mail.example.com/inbox?x=1#top")
+        );
+        assert!(browser_url_for(&Url::parse("http://example.com/").unwrap()).is_ok());
+        for value in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "about:blank",
+            "tauri://localhost/",
+            "tauridium-shortcut://bridge/reloadService",
+        ] {
+            assert!(
+                browser_url_for(&Url::parse(value).unwrap()).is_err(),
+                "{value}"
+            );
+        }
+    }
 }

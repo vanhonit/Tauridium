@@ -18,7 +18,7 @@ MAIN = read_orchestration_sources(ROOT)
 
 class Patch0429Tests(unittest.TestCase):
   def test_external_link_preference_reaches_new_window_handler_and_windows_has_no_cmd_flash(self) -> None:
-    self.assertIn("openLinksExternally: s.trapLinkClicks === true", API)
+    self.assertIn("openLinksExternally: s.trapLinkClicks !== false", API)
     self.assertIn("open_links_externally: bool", MAIN)
     self.assertIn("open_links_externally && matches!(url.scheme(), \"http\" | \"https\")", MAIN)
     self.assertIn("webview.navigate(url)", MAIN)

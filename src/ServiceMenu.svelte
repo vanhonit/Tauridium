@@ -90,6 +90,7 @@
     <div bind:this={menu} class="service-context-menu" role="menu" tabindex="-1" aria-label={`${service.label} actions`}>
       <button role="menuitem" disabled={busy} onclick={() => void choose("settings")}>Settings</button>
       <button role="menuitem" disabled={busy || !service.enabled} onclick={() => void choose("reload")}>Reload</button>
+      <button role="menuitem" disabled={busy || !service.enabled} onclick={() => void choose("open-in-browser")}>Open in browser</button>
       <div class="service-context-separator" aria-hidden="true"></div>
       <button role="menuitem" disabled={busy || service.zoomPercent >= 200} onclick={() => void choose("zoom-in")}>Zoom in ({stepServiceZoomPercent(service.zoomPercent, 1)}%)</button>
       <button role="menuitem" disabled={busy || service.zoomPercent <= 50} onclick={() => void choose("zoom-out")}>Zoom out ({stepServiceZoomPercent(service.zoomPercent, -1)}%)</button>

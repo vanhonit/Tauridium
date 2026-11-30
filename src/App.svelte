@@ -101,7 +101,7 @@
     clearAuditLog,
     getAppMetadata,
     openExternalUrl,
-    openWebAuthSession,
+    openServiceInBrowser,
     reloadTauridium,
     showServiceToastOverlay,
     setServiceZoom,
@@ -123,7 +123,6 @@
     type ServiceCustomUrlTemplate,
     type DownloadPreferenceOverride,
   } from "./lib/api";
-  import { getServices, getWorkspaces, logout, showService, preloadService, closeService, closeServices, hideServices, setServiceFlags, updateService, createService, createCustomWebsiteService, deleteService, clearServiceCache, getServiceIcon, copyServiceIconCache, clearSandbox, listRecipes, getRecipeStorageInfo, saveCustomRecipe, importCustomRecipe, updateWorkspace, deleteWorkspace, getAppSettings, getWindowChrome, getDistributionInfo, setAppSettings, setServiceOrder, setWorkspaceOrder, syncServicesMenu, setSidebarWidth, setPresentationTitles, exportPortableBundle, exportServiceBundle, getAppMetadata, openExternalUrl, reloadTauridium, showServiceToastOverlay, setServiceZoom, toggleDeveloperTools, type MeUser, type Service, type Workspace, type RecipePreview, type RecipeDraft, type RecipeStorageInfo, type AppSettings, type DistributionInfo, type SandboxDefinition, type PortablePayload, type AppMetadata, type DownloadPreferenceOverride } from "./lib/api";
 
     const auth = createAuthController({
     get error() { return error; },
@@ -346,24 +345,7 @@
   let appMetadata = $state<AppMetadata | null>(null);
   const projectRepository = $derived((appMetadata?.repository || "https://github.com/Akkitto/Tauridium").replace(/\/$/, ""));
   const isMac = $derived(appMetadata?.os === "macos");
-
-  // TEMPORARY test affordance for the macOS hardware-key auth session. Remove this
-  // once a real per-service OAuth sign-in trigger is wired.
-  let authSessionTestResult = $state<string | null>(null);
-  async function testAuthSession() {
-    authSessionTestResult = "opening…";
-    try {
-      const url = await openWebAuthSession(
-        "https://httpbin.org/redirect-to?url=" +
-          encodeURIComponent("tauridium://callback?code=abc123&state=x"),
-        "tauridium",
-        false,
-      );
-      authSessionTestResult = url === null ? "cancelled (window closed)" : `callback: ${url}`;
-    } catch (error) {
-      authSessionTestResult = `error: ${String(error)}`;
-    }
-  }
+  const isWindows = $derived(appMetadata?.os === "windows");
 
   let newSandboxName = $state("");
   let sandboxServiceQuery = $state("");
@@ -1129,11 +1111,21 @@
     if (!service) return;
     if (action === "settings") openContextServiceSettings(service);
     else if (action === "reload" && service.isEnabled !== false) void reloadServiceFromUi(service);
+    else if (action === "open-in-browser" && service.isEnabled !== false) void openServiceInBrowserFromUi(service);
     else if (action === "zoom-in") void increaseServiceZoom(service);
     else if (action === "zoom-out") void decreaseServiceZoom(service);
     else if (action === "zoom-reset") void resetServiceZoom(service);
     else if (action === "duplicate") void duplicateServiceFromUi(service);
     else if (action === "toggle") void toggleServiceEnabled(service);
+  }
+
+  async function openServiceInBrowserFromUi(service: Service) {
+    closeServiceContextMenu();
+    try {
+      await openServiceInBrowser(service.id);
+    } catch (err) {
+      error = `Unable to open ${serviceLabel(service)} in browser: ${err}`;
+    }
   }
 
   async function popupNativeServiceContextMenu(service: Service, x: number, y: number, isCurrent = () => true, pixelRatio = window.devicePixelRatio) {
@@ -1142,6 +1134,7 @@
       items: [
         { id: `settings-${service.id}`, text: "Settings", action: () => openContextServiceSettings(service) },
         { id: `reload-${service.id}`, text: "Reload", enabled: service.isEnabled !== false, action: () => void reloadServiceFromUi(service) },
+        { id: `open-in-browser-${service.id}`, text: "Open in browser", enabled: service.isEnabled !== false, action: () => void openServiceInBrowserFromUi(service) },
         { item: "Separator" },
         { id: `zoom-in-${service.id}`, text: `Zoom in (${stepServiceZoomPercent(zoomPercent, 1)}%)`, enabled: zoomPercent < 200, action: () => void increaseServiceZoom(service) },
         { id: `zoom-out-${service.id}`, text: `Zoom out (${stepServiceZoomPercent(zoomPercent, -1)}%)`, enabled: zoomPercent > 50, action: () => void decreaseServiceZoom(service) },
@@ -1663,7 +1656,7 @@
       isIndirectMessageBadgeEnabled: service.isIndirectMessageBadgeEnabled,
       isHibernationEnabled: service.isHibernationEnabled,
       isWakeUpEnabled: service.isWakeUpEnabled,
-      trapLinkClicks: service.trapLinkClicks,
+      trapLinkClicks: service.trapLinkClicks !== false,
       useFavicon: service.useFavicon,
       isDarkModeEnabled: service.isDarkModeEnabled,
       isProgressbarEnabled: service.isProgressbarEnabled,
@@ -3002,19 +2995,13 @@
           </div>
           <p class="notice">
             {#if isMac}
-              ⚠️ Passkeys / Touch ID aren't supported in the embedded webview on macOS, and hardware security keys (YubiKey) require a Safari sign-in window rather than the embedded view.
+              ⚠️ Passkeys and Touch ID can't be used inside Tauridium on macOS. On the sign-in page choose “Try another way” (password + authenticator code), or right-click the service and pick “Open in browser” to use a passkey there.
+            {:else if isWindows}
+              ℹ️ Passkeys and Windows Hello may work inside services. If the prompt doesn't appear, choose “Try another way” on the sign-in page, or right-click the service and pick “Open in browser”.
             {:else}
-              ⚠️ Passkey / biometric sign-in (Touch ID, security keys) isn't supported in the embedded webview. On a service's login screen, choose "try another way" and use a password + authenticator code (TOTP) or a phone prompt instead.
+              ⚠️ Passkeys and security keys can't be used inside Tauridium on Linux. Choose “Try another way” on the sign-in page (password + authenticator code), or right-click the service and pick “Open in browser”.
             {/if}
           </p>
-
-          {#if isMac}
-            <!-- TEMPORARY: remove with the test affordance in testAuthSession(). -->
-            <div class="notice">
-              <button class="secondary sm" onclick={() => void testAuthSession()}>Test hardware-key sign-in</button>
-              {#if authSessionTestResult}<p class="sub">Result: {authSessionTestResult}</p>{/if}
-            </div>
-          {/if}
 
           <div class="add-tabs" role="tablist" aria-label="Add service method">
             <button class:active={addMode === "catalog"} onclick={() => (addMode = "catalog")}>Recipes</button>

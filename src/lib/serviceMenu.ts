@@ -1,4 +1,4 @@
-export type ServiceMenuAction = "settings" | "reload" | "zoom-in" | "zoom-out" | "zoom-reset" | "duplicate" | "toggle";
+export type ServiceMenuAction = "settings" | "reload" | "open-in-browser" | "zoom-in" | "zoom-out" | "zoom-reset" | "duplicate" | "toggle";
 
 export interface ServiceMenuRequest {
   serviceId: string;

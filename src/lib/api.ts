@@ -134,7 +134,7 @@ function serviceViewRequest(s: Service, workspaceId: string | null = null) {
     customUrl: (s.customUrl as string | undefined) ?? null,
     team: (s.team as string | undefined) ?? null,
     userAgentPref: (s.userAgentPref as string | undefined) ?? null,
-    openLinksExternally: s.trapLinkClicks === true,
+    openLinksExternally: s.trapLinkClicks !== false,
     workspaceId,
     dark: darkArg(s),
   };
@@ -186,6 +186,11 @@ export function copySupportInformation(): Promise<string> {
 
 export function openExternalUrl(url: string): Promise<void> {
   return invoke("open_external_url", { url });
+}
+
+// Open a service's current page in the default browser (passkey / biometric fallback).
+export function openServiceInBrowser(serviceId: string): Promise<void> {
+  return invoke("open_service_in_browser", { serviceId });
 }
 
 // macOS only: open a Safari-backed sign-in session so hardware security keys

@@ -17,10 +17,16 @@ pub(crate) struct ServiceViewRequest {
     custom_url: Option<String>,
     team: Option<String>,
     user_agent_pref: Option<String>,
-    #[serde(default)]
+    // Default on: services that do not state a preference keep their page and hand
+    // links to other sites to the default browser.
+    #[serde(default = "default_true")]
     open_links_externally: bool,
     workspace_id: Option<String>,
     dark: Option<DarkSettings>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 // Logical rectangle for the service area: everything to the right of the sidebar.

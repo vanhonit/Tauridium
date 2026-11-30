@@ -29,6 +29,7 @@ pub(crate) struct Request {
 pub(crate) enum Action {
     Settings,
     Reload,
+    OpenInBrowser,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -39,7 +40,7 @@ pub(crate) enum Action {
 impl Action {
     fn allowed(self, request: &Request) -> bool {
         match self {
-            Self::Reload => request.enabled,
+            Self::Reload | Self::OpenInBrowser => request.enabled,
             Self::ZoomIn => request.zoom_percent < 200,
             Self::ZoomOut => request.zoom_percent > 50,
             Self::ZoomReset => request.zoom_percent != 100,
@@ -1012,6 +1013,7 @@ mod tests {
         assert!(core.claim(id, Action::Settings).is_none());
         core.session.as_mut().unwrap().visible = true;
         assert!(core.claim(id, Action::Reload).is_none());
+        assert!(core.claim(id, Action::OpenInBrowser).is_none());
         assert!(core.claim(id, Action::ZoomIn).is_none());
         assert!(core.claim(id, Action::Toggle).is_some());
     }

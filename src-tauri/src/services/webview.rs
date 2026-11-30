@@ -11,6 +11,7 @@ use super::downloads::{
     effective_download_preferences, sanitize_download_filename, suggested_download_filename,
     unique_download_path,
 };
+use super::last_pages;
 use super::navigation::{recipe_config, resolve_url, service_custom_url_template_values};
 use super::shortcuts::{
     next_service_shortcut_nonce, service_shortcut_action_from_url, service_shortcut_bridge_js,
@@ -20,11 +21,12 @@ use super::storage::storage_directory;
 use crate::app_settings::validation::{
     effective_service_zoom_percent, SERVICE_ZOOM_DEFAULT_PERCENT,
 };
+#[cfg(not(target_os = "macos"))]
+use crate::storage_security;
 use crate::{
     distribution, download_toast, http_security, ipc_security, open_external, proton_compat,
     recipe_cache_directory, recipe_source, recipes, service_badges, service_menu,
-    show_system_notification, startup_diagnostics, storage_security, write_atomic, AppState,
-    API_UA, HTTP,
+    show_system_notification, startup_diagnostics, write_atomic, AppState, API_UA, HTTP,
 };
 use serde_json::Value;
 use std::path::Path;
@@ -68,6 +70,34 @@ const GOOGLE_AUTH_COMPAT_JS: &str = r#"(function() {
     var brands = Object.freeze([ Object.freeze({ brand: 'Google Chrome', version: '135' }), Object.freeze({ brand: 'Not-A.Brand', version: '8' }), Object.freeze({ brand: 'Chromium', version: '135' }) ]);
     try { Object.defineProperty(navigator, 'userAgentData', { value: Object.freeze({ brands: brands, mobile: false, platform: isMac ? 'macOS' : 'Windows', getHighEntropyValues: function() { return Promise.resolve({ brands: brands, mobile: false, platform: isMac ? 'macOS' : 'Windows', platformVersion: isMac ? '15.0.0' : '10.0.0', architecture: isMac ? 'arm' : 'x86', model: '', uaFullVersion: '135.0.0.0', fullVersionList: [{ brand: 'Google Chrome', version: '135.0.0.0' }, { brand: 'Chromium', version: '135.0.0.0' }] }); }, toJSON: function() { return { brands: brands, mobile: false, platform: isMac ? 'macOS' : 'Windows' }; } }), configurable: true, enumerable: true }); } catch(_) {}
   }
+})();"#;
+
+// Hide WebAuthn from service pages where the embedded engine cannot complete it, so sites
+// choose password / authenticator sign-in instead of failing passkey or Bluetooth prompts.
+// Non-WebAuthn credential requests (for example password credentials) are left untouched.
+#[cfg(not(target_os = "windows"))]
+const WEBAUTHN_UNAVAILABLE_JS: &str = r#"(function(){
+  try { delete window.PublicKeyCredential; } catch (_) {}
+  try { Object.defineProperty(window, 'PublicKeyCredential', { value: undefined, configurable: true, writable: true }); } catch (_) {}
+  var credentials = navigator.credentials;
+  if (!credentials) return;
+  function unsupported() {
+    return Promise.reject(new DOMException('Passkeys are not available in this app. Use another sign-in method.', 'NotSupportedError'));
+  }
+  ['get', 'create'].forEach(function(name) {
+    var original = credentials[name];
+    if (typeof original !== 'function') return;
+    try {
+      Object.defineProperty(credentials, name, {
+        value: function(options) {
+          if (options && options.publicKey) return unsupported();
+          return original.apply(credentials, arguments);
+        },
+        configurable: true,
+        writable: true
+      });
+    } catch (_) {}
+  });
 })();"#;
 
 fn host_matches(host: &str, domain: &str) -> bool {
@@ -358,6 +388,96 @@ const KEY_DEDUP_JS: &str = r#"(function(){
   }, true);
 })();"#;
 
+// --- External link trapping -------------------------------------------------
+//
+// "Open links externally" is a per-service preference that is implemented natively for
+// `target="_blank"` / `window.open` in the new-window handler below. Ordinary same-tab link
+// clicks are a separate path: Wry's navigation handler only receives the destination URL, so it
+// cannot tell a user click apart from an authentication redirect or an SPA route change. Instead
+// of guessing, inject a small click trap that only runs when the preference is enabled. It lets
+// same-host links keep navigating the service in place, and routes http(s)/mailto links that
+// leave the service host through a private `tauridium-external` URL that the navigation handler
+// consumes (and cancels) below.
+//
+// The click trap only sees plain anchor clicks. Pages also navigate through script
+// (`location.href`, history API, SPA routers), which would still replace the service page. The
+// navigation handler therefore applies the same rule to every navigation: a web page from
+// another site is cancelled and opened in the default browser instead. Same-site hosts
+// (regional or sign-in subdomains such as `mail.zoho.in` for a `www.zoho.com` recipe, or
+// `accounts.google.com` for Gmail) keep navigating inside the service so sign-in flows work.
+
+fn external_link_bridge_js(service_host: &str) -> String {
+    let service_host =
+        serde_json::to_string(service_host).expect("string serialization is infallible");
+    format!(
+        r#"(function(){{
+  if (window.top !== window) return;
+  var serviceHost = {service_host};
+  function externalTarget(anchor) {{
+    try {{
+      var target = (anchor.getAttribute('target') || '').toLowerCase();
+      // New-window links are handled natively by the new-window handler, not here.
+      if (target === '_blank' || target === '_new') return null;
+      var href = anchor.href;
+      if (!href) return null;
+      var protocol = (anchor.protocol || '').toLowerCase();
+      if (protocol === 'mailto:') return href;
+      if (protocol !== 'http:' && protocol !== 'https:') return null;
+      if (anchor.hostname && anchor.hostname.toLowerCase() === serviceHost) return null;
+      return href;
+    }} catch (error) {{ return null; }}
+  }}
+  document.addEventListener('click', function(event) {{
+    if (!event.isTrusted || event.defaultPrevented) return;
+    if (event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    var anchor = event.target && event.target.closest ? event.target.closest('a[href]') : null;
+    if (!anchor) return;
+    var target = externalTarget(anchor);
+    if (!target) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    try {{ window.location.href = 'tauridium-external://bridge/?url=' + encodeURIComponent(target); }} catch (error) {{}}
+  }}, true);
+}})();"#
+    )
+}
+
+/// Whether a navigation to `url` leaves the service's site and must be handed to the
+/// default browser. Non-web schemes are never "external links" (they have their own rules).
+fn is_external_navigation(url: &Url, service_host: &str) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    match (
+        last_pages::site_label(host),
+        last_pages::site_label(service_host),
+    ) {
+        (Some(target), Some(service)) => target != service,
+        // Unknown shape (e.g. empty host): leave it to the regular navigation rules.
+        _ => false,
+    }
+}
+
+fn external_link_from_url(url: &Url) -> Option<String> {
+    if url.scheme() != "tauridium-external" || url.host_str() != Some("bridge") {
+        return None;
+    }
+    let target = url
+        .query_pairs()
+        .find(|(key, _)| key.as_ref() == "url")?
+        .1
+        .into_owned();
+    let parsed = Url::parse(&target).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https" | "mailto") {
+        return None;
+    }
+    Some(target)
+}
+
 // Create a service webview if absent at the requested position/size. Recipe fetches for
 // config + webview.js happen ONLY HERE during creation, not on every switch.
 #[allow(clippy::too_many_arguments)]
@@ -387,8 +507,21 @@ pub(super) async fn create_service_webview(
             "Service URLs must use an HTTP(S) origin outside the application protocols".into(),
         );
     }
+    // Reopen the last visited page when it is a normal page of the same site (for example
+    // a regional host the service moved to after sign-in). Anything else falls back to the
+    // configured start page.
+    let url = {
+        let stored = state.last_pages.lock().unwrap().get(service_id);
+        match stored {
+            Some(page) if last_pages::is_restorable(&page, &url) => {
+                Url::parse(&page).map_err(|e| format!("Invalid stored page {page}: {e}"))?
+            }
+            _ => url,
+        }
+    };
     let recipe_origin = url.origin().ascii_serialization();
     let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let host_for_navigation = host.clone();
     // Recipe runtime (DOM unread-count scraping -> __pakeUnread), best effort.
     let runtime = recipe_webview_js(win.app_handle(), app_data, recipe_id)
         .await
@@ -452,6 +585,20 @@ pub(super) async fn create_service_webview(
         // requested switch wins the desired-active race.
         .focused(false)
         .on_navigation(move |url| {
+            if open_links_externally {
+                if let Some(target) = external_link_from_url(url) {
+                    if let Err(error) = open_external(&target) {
+                        eprintln!("Unable to open external link: {error}");
+                    }
+                    return false;
+                }
+            }
+            if open_links_externally && is_external_navigation(url, &host_for_navigation) {
+                if let Err(error) = open_external(url.as_str()) {
+                    eprintln!("Unable to open external link: {error}");
+                }
+                return false;
+            }
             if url.scheme() != "tauridium-shortcut" {
                 return ipc_security::service_navigation_allowed(url);
             }
@@ -517,11 +664,25 @@ pub(super) async fn create_service_webview(
     if let Some(script) = service_shortcut_bridge {
         builder = builder.initialization_script(script);
     }
+    if open_links_externally {
+        builder = builder.initialization_script(external_link_bridge_js(&host));
+    }
+    // macOS (without Apple's restricted browser entitlement) and Linux WebKitGTK cannot
+    // complete passkey ceremonies in an embedded webview. Sites such as Google then fall
+    // back to cross-device (Bluetooth) passkeys and fail. Report WebAuthn as unavailable
+    // so sites offer password / authenticator sign-in instead. Windows WebView2 keeps
+    // native WebAuthn (Windows Hello / security keys).
+    #[cfg(not(target_os = "windows"))]
+    {
+        builder = builder.initialization_script(WEBAUTHN_UNAVAILABLE_JS);
+    }
     // Emit loading state to the shell (spinner transitions from loading to ready).
     // Preloaded/inactive services remain visible off-screen instead of being hidden. Browser
     // engines may throttle hidden documents; Tauridium hibernation is a separate, explicit
     // close operation controlled by the global timer and the per-service opt-in.
     let sid_evt = service_id.to_string();
+    // The configured start page decides which site's pages may be remembered.
+    let last_page_home = Url::parse(&url_str).ok();
     builder = builder.on_page_load(move |wv, payload| {
         let status = match payload.event() {
             PageLoadEvent::Started => "loading",
@@ -532,6 +693,22 @@ pub(super) async fn create_service_webview(
                     .lock()
                     .unwrap()
                     .remove(&sid_evt);
+                // Remember the last normal page of this service (restored on next start).
+                // Reading the URL must happen here; the private file write is moved off the
+                // main thread.
+                if let (Some(home), Ok(current)) = (&last_page_home, wv.url()) {
+                    if let Some(page) = last_pages::remembered_page(&current, home) {
+                        let app = wv.app_handle().clone();
+                        let sid = sid_evt.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            app.state::<AppState>()
+                                .last_pages
+                                .lock()
+                                .unwrap()
+                                .record(&sid, Some(page));
+                        });
+                    }
+                }
                 "ready"
             }
         };
@@ -656,4 +833,111 @@ pub(super) async fn create_service_webview(
     download_toast::restack(win.app_handle());
     service_menu::restack(win.app_handle());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn webauthn_unavailable_script_only_blocks_public_key_requests() {
+        let script = WEBAUTHN_UNAVAILABLE_JS;
+        assert!(script.contains("PublicKeyCredential"));
+        assert!(script.contains("options && options.publicKey"));
+        assert!(script.contains("original.apply(credentials, arguments)"));
+        assert!(script.contains("NotSupportedError"));
+        assert!(!script.contains("__TAURI_INTERNALS__"));
+    }
+
+    #[test]
+    fn external_link_bridge_binds_service_host_and_uses_dedicated_scheme() {
+        let script = external_link_bridge_js("mail.google.com");
+        assert!(script.contains("mail.google.com"));
+        assert!(script.contains("tauridium-external://bridge/?url="));
+        assert!(script.contains("window.top !== window"));
+        assert!(script.contains("encodeURIComponent"));
+        assert!(script.contains("stopImmediatePropagation"));
+        assert!(!script.contains("__TAURI_INTERNALS__"));
+    }
+
+    #[test]
+    fn navigation_guard_hands_other_sites_to_the_browser_but_keeps_same_site_flows() {
+        // Zoho recipe starts on www.zoho.com; the account lives on mail.zoho.in.
+        let zoho = "www.zoho.com";
+        assert!(!is_external_navigation(
+            &Url::parse("https://mail.zoho.in/zm/").unwrap(),
+            zoho
+        ));
+        assert!(!is_external_navigation(
+            &Url::parse("https://accounts.zoho.in/").unwrap(),
+            zoho
+        ));
+        assert!(is_external_navigation(
+            &Url::parse("https://www.asahilife.com/policy").unwrap(),
+            zoho
+        ));
+        assert!(is_external_navigation(
+            &Url::parse("http://127.0.0.1:8080/x").unwrap(),
+            zoho
+        ));
+
+        // Gmail sign-in hops to accounts.google.com: same site, stays inside.
+        let gmail = "mail.google.com";
+        assert!(!is_external_navigation(
+            &Url::parse("https://accounts.google.com/ServiceLogin").unwrap(),
+            gmail
+        ));
+        assert!(is_external_navigation(
+            &Url::parse("https://github.com/").unwrap(),
+            gmail
+        ));
+
+        // Look-alike suffixes are different sites.
+        assert!(is_external_navigation(
+            &Url::parse("https://zoho.com.evil.net/").unwrap(),
+            zoho
+        ));
+
+        // Non-web schemes follow the regular navigation rules, not the external-link path.
+        for value in ["about:blank", "mailto:a@b.c", "tauridium-shortcut://x"] {
+            assert!(
+                !is_external_navigation(&Url::parse(value).unwrap(), gmail),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn external_link_from_url_accepts_only_http_https_and_mailto() {
+        let https = Url::parse(
+            "tauridium-external://bridge/?url=https%3A%2F%2Fexample.com%2Fpath%3Fa%3D1%26b%3D2",
+        )
+        .unwrap();
+        assert_eq!(
+            external_link_from_url(&https).as_deref(),
+            Some("https://example.com/path?a=1&b=2")
+        );
+
+        let mailto =
+            Url::parse("tauridium-external://bridge/?url=mailto%3Auser%40example.com").unwrap();
+        assert_eq!(
+            external_link_from_url(&mailto).as_deref(),
+            Some("mailto:user@example.com")
+        );
+
+        for value in [
+            "tauridium-external://bridge/?url=javascript%3Aalert(1)",
+            "tauridium-external://bridge/?url=file%3A%2F%2F%2Fetc%2Fpasswd",
+            "tauridium-external://bridge/",
+            "tauridium-external://other/?url=https%3A%2F%2Fexample.com",
+            "tauridium-shortcut://bridge/reloadService",
+            "https://example.com/",
+        ] {
+            assert!(
+                external_link_from_url(&Url::parse(value).unwrap()).is_none(),
+                "{value}"
+            );
+        }
+    }
 }

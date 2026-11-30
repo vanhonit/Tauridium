@@ -3,6 +3,7 @@
 mod badges;
 pub(crate) mod commands;
 mod downloads;
+pub(crate) mod last_pages;
 pub(crate) mod lifecycle;
 pub(crate) mod navigation;
 mod shortcuts;

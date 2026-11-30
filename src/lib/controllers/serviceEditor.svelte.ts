@@ -225,7 +225,7 @@ export function createServiceEditorController(host: ServiceEditorHost) {
         isIndirectMessageBadgeEnabled: s.isIndirectMessageBadgeEnabled,
         isHibernationEnabled: s.isHibernationEnabled,
         isWakeUpEnabled: s.isWakeUpEnabled,
-        trapLinkClicks: s.trapLinkClicks,
+        trapLinkClicks: s.trapLinkClicks !== false,
         useFavicon: s.useFavicon,
         isDarkModeEnabled: s.isDarkModeEnabled,
         isProgressbarEnabled: s.isProgressbarEnabled,

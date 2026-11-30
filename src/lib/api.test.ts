@@ -68,7 +68,7 @@ describe("service view commands", () => {
         customUrl: service.customUrl,
         team: service.team,
         userAgentPref: service.userAgentPref,
-        openLinksExternally: false,
+        openLinksExternally: true,
         workspaceId: null,
         dark: {
           enabled: true,
@@ -80,6 +80,14 @@ describe("service view commands", () => {
     });
   });
 
+
+  it("only disables external links for an explicit opt-out", async () => {
+    mocks.invoke.mockReset();
+    await showService({ ...service, trapLinkClicks: false });
+    expect(mocks.invoke).toHaveBeenCalledWith("show_service", {
+      request: expect.objectContaining({ openLinksExternally: false }),
+    });
+  });
 
   it("forwards the per-service external-link preference", async () => {
     await showService({ ...service, trapLinkClicks: true });
@@ -219,6 +227,12 @@ describe("hardware-key auth session", () => {
       callbackUrlScheme: "tauridium",
       ephemeral: false,
     });
+  });
+
+  it("opens a service's current page in the default browser by id", async () => {
+    const { openServiceInBrowser } = await import("./api");
+    await openServiceInBrowser("svc-1");
+    expect(mocks.invoke).toHaveBeenCalledWith("open_service_in_browser", { serviceId: "svc-1" });
   });
 });
 
