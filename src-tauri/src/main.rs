@@ -9,6 +9,7 @@ mod browser_privacy;
 mod credentials;
 mod distribution;
 mod download_notifications;
+mod download_reveal;
 mod download_toast;
 #[cfg(all(target_os = "linux", feature = "flatpak"))]
 mod flatpak_portal;
@@ -2619,6 +2620,12 @@ fn main() {
 
             let handle = app.handle().clone();
             download_toast::install_layout_hook(app.handle())?;
+            #[cfg(windows)]
+            if let Some(owner) = app.get_webview("main") {
+                if let Err(error) = app_settings::search_windows::reserve_settings_search(&owner) {
+                    startup_diagnostics::log("primary", "settings_search.install_error", &error.to_string());
+                }
+            }
             #[cfg(target_os = "linux")]
             if let Some(owner) = app.get_webview("main") {
                 service_menu::watch_input(&owner)?;
@@ -2896,6 +2903,7 @@ fn main() {
             service_menu::dismiss_service_menu,
             service_menu::choose_service_menu,
             download_toast::get_download_toast,
+            download_toast::show_download_in_folder,
             download_toast::dismiss_download_toast,
             download_toast::resize_download_toast,
             app_settings::set_service_zoom,
