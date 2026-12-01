@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Migrate existing services created before 1.0.15 so their saved "Open links externally" setting starts on instead of preserving the old default; turn it off per service to restore in-app navigation.
+
 ## [1.0.15] - 2026-11-30
 
 - Add an "Open in browser" service menu action so passkeys and biometric sign-in can be used in the default browser when the embedded webview cannot reach them.

@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{read_persistent, write_atomic};
 
-const PROFILE_VERSION: u32 = 1;
+const PROFILE_VERSION: u32 = 2;
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,9 +30,10 @@ impl Default for LocalProfile {
 }
 
 impl LocalProfile {
-    fn validate_version(mut profile: Self) -> Result<Self, String> {
+    /// Validates the profile version and migrates pre-v2 external-link defaults.
+    fn validate_version(mut profile: Self) -> Result<(Self, bool), String> {
         if profile.version == 0 {
-            profile.version = PROFILE_VERSION;
+            profile.version = 1;
         }
         if profile.version > PROFILE_VERSION {
             return Err(format!(
@@ -40,13 +41,24 @@ impl LocalProfile {
                 profile.version
             ));
         }
-        Ok(profile)
+        let migrated = profile.version < PROFILE_VERSION;
+        if migrated {
+            for service in &mut profile.services {
+                if let Some(object) = service.as_object_mut() {
+                    if object.get("trapLinkClicks") == Some(&Value::Bool(false)) {
+                        object.insert("trapLinkClicks".into(), Value::Bool(true));
+                    }
+                }
+            }
+            profile.version = PROFILE_VERSION;
+        }
+        Ok((profile, migrated))
     }
 
     pub(crate) fn from_value(value: Value) -> Result<Self, String> {
         let profile: Self = serde_json::from_value(value)
             .map_err(|error| format!("Unable to parse local profile: {error}"))?;
-        let profile = Self::validate_version(profile)?;
+        let (profile, _) = Self::validate_version(profile)?;
         profile.validate_backup_integrity()?;
         Ok(profile)
     }
@@ -104,6 +116,7 @@ impl LocalProfile {
         Ok(())
     }
 
+    /// Loads and migrates profiles, retaining the in-memory result if migration persistence fails.
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
         let text = match read_persistent(path) {
             Ok(text) => text,
@@ -114,8 +127,13 @@ impl LocalProfile {
         };
         let profile: Self = serde_json::from_str(&text)
             .map_err(|error| format!("Unable to parse local profile: {error}"))?;
-        let profile = Self::validate_version(profile)?;
+        let (profile, migrated) = Self::validate_version(profile)?;
         profile.validate_backup_integrity()?;
+        if migrated {
+            if let Err(error) = profile.save(path) {
+                eprintln!("Unable to persist migrated local profile: {error}");
+            }
+        }
         Ok(profile)
     }
 
@@ -531,6 +549,96 @@ mod tests {
             assert_eq!(&id[14..15], "4");
             assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
         }
+    }
+
+    #[test]
+    fn load_migrates_pre_v2_external_link_default_and_persists() {
+        let root =
+            std::env::temp_dir().join(format!("tauridium-local-profile-migrate-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("profile.json");
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "version": 1,
+                "services": [
+                    {"id": "off", "trapLinkClicks": false},
+                    {"id": "on", "trapLinkClicks": true},
+                    {"id": "absent"}
+                ],
+                "workspaces": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let loaded = LocalProfile::load(&path).unwrap();
+        assert_eq!(loaded.version, PROFILE_VERSION);
+        assert_eq!(loaded.services_value()[0]["trapLinkClicks"], true);
+        assert_eq!(loaded.services_value()[1]["trapLinkClicks"], true);
+        assert!(!loaded.services_value()[2]
+            .as_object()
+            .unwrap()
+            .contains_key("trapLinkClicks"));
+
+        let persisted: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(persisted["version"], 2);
+        assert_eq!(persisted["services"][0]["trapLinkClicks"], true);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_keeps_explicit_off_at_current_profile_version() {
+        let root =
+            std::env::temp_dir().join(format!("tauridium-local-profile-current-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("profile.json");
+        let document = json!({
+            "version": 2,
+            "services": [{"id": "off", "trapLinkClicks": false}],
+            "workspaces": []
+        });
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let before = fs::read(&path).unwrap();
+
+        let loaded = LocalProfile::load(&path).unwrap();
+        assert_eq!(loaded.services_value()[0]["trapLinkClicks"], false);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn load_treats_version_zero_as_pre_v2() {
+        let root = std::env::temp_dir().join(format!("tauridium-local-profile-zero-{}", new_id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("profile.json");
+        fs::write(
+            &path,
+            serde_json::to_string(&json!({
+                "version": 0,
+                "services": [{"id": "off", "trapLinkClicks": false}],
+                "workspaces": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let loaded = LocalProfile::load(&path).unwrap();
+        assert_eq!(loaded.version, PROFILE_VERSION);
+        assert_eq!(loaded.services_value()[0]["trapLinkClicks"], true);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn backup_value_migrates_pre_v2_external_link_default() {
+        let loaded = LocalProfile::from_value(json!({
+            "version": 1,
+            "services": [{"id": "off", "trapLinkClicks": false}],
+            "workspaces": []
+        }))
+        .unwrap();
+        assert_eq!(loaded.version, PROFILE_VERSION);
+        assert_eq!(loaded.services_value()[0]["trapLinkClicks"], true);
     }
 
     #[test]
